@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f1f5f9;
+  --foreground: #0f172a;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { background: var(--background); color: var(--foreground); font-family: Arial, Helvetica, sans-serif; }
+.nav-link { display: block; border-radius: 0.5rem; padding: 0.65rem 0.75rem; font-size: 0.875rem; font-weight: 600; color: #475569; }
+.nav-link:hover { background: #f1f5f9; color: #0f172a; }
+.nav-link-active { background: #ccfbf1; color: #0f766e; }
+.page { padding: 2rem 1.25rem 5rem; }
+.page label { display: grid; gap: 0.4rem; font-size: 0.875rem; font-weight: 600; color: #334155; }
+.field { width: 100%; border: 1px solid #cbd5e1; border-radius: 0.5rem; background: white; padding: 0.6rem 0.7rem; color: #0f172a; font: inherit; font-weight: 400; }
+.field:focus { outline: 2px solid #14b8a6; outline-offset: 1px; }
+.button { display: inline-flex; width: fit-content; align-items: center; border-radius: 0.5rem; background: #0f766e; padding: 0.65rem 1rem; font-size: 0.875rem; font-weight: 600; color: white; box-shadow: 0 1px 2px #0000001a; }
+.button:hover { background: #115e59; }
+.button:disabled { cursor: not-allowed; opacity: 0.65; }
+th, td { padding: 0.85rem 1.25rem; }
+.badge { display: inline-block; border-radius: 999px; background: #ecfdf5; padding: 0.2rem 0.55rem; font-size: 0.75rem; font-weight: 600; color: #047857; text-transform: capitalize; }
+@media (min-width: 640px) { .page { padding: 2rem 2rem 3rem; } }
