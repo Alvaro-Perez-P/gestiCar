@@ -1,0 +1,270 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum VehicleStatus {
+  AVAILABLE
+  RESERVED
+  RENTED
+  MAINTENANCE
+  RETIRED
+}
+
+enum ReservationStatus {
+  DRAFT
+  CONFIRMED
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum MaintenanceStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum MaintenanceType {
+  PREVENTIVE
+  CORRECTIVE
+}
+
+enum InspectionType {
+  CHECK_OUT
+  CHECK_IN
+  ROUTINE
+  DAMAGE
+}
+
+enum MovementType {
+  INCOME
+  EXPENSE
+  DEPOSIT_HOLD
+  DEPOSIT_RELEASE
+  ADJUSTMENT
+}
+
+model Role {
+  id        String     @id @default(cuid())
+  name      String     @unique
+  createdAt DateTime   @default(now())
+  users     UserRole[]
+}
+
+model User {
+  id                 String                   @id @default(cuid())
+  email              String                   @unique
+  displayName        String
+  passwordHash       String?
+  isActive           Boolean                  @default(true)
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+  roles              UserRole[]
+  vehicleAssignments VehicleAdminAssignment[]
+  inspections        Inspection[]             @relation("Inspector")
+  maintenanceCreated MaintenanceRecord[]      @relation("MaintenanceCreator")
+}
+
+model UserRole {
+  userId     String
+  roleId     String
+  assignedAt DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role       Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model Vehicle {
+  id           String                   @id @default(cuid())
+  registration String                   @unique
+  make         String
+  model        String
+  category     String
+  year         Int
+  vin          String?                  @unique
+  odometerKm   Int                      @default(0)
+  nextServiceAt DateTime?
+  status       VehicleStatus            @default(AVAILABLE)
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+  assignments  VehicleAdminAssignment[]
+  reservations Reservation[]
+  maintenance  MaintenanceRecord[]
+  inspections  Inspection[]
+
+  @@index([nextServiceAt])
+}
+
+model VehicleAdminAssignment {
+  id        String    @id @default(cuid())
+  vehicleId String
+  userId    String
+  startsAt  DateTime  @default(now())
+  endsAt    DateTime?
+  vehicle   Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([vehicleId, endsAt])
+  @@index([userId, endsAt])
+}
+
+model Customer {
+  id             String        @id @default(cuid())
+  firstName      String
+  lastName       String
+  email          String?       @unique
+  phone          String?
+  documentNumber String?       @unique
+  licenseNumber  String?       @unique
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  reservations   Reservation[]
+}
+
+model Reservation {
+  id               String              @id @default(cuid())
+  reference        String              @unique
+  customerId       String
+  vehicleId        String
+  status           ReservationStatus   @default(DRAFT)
+  pickupAt         DateTime
+  returnAt         DateTime
+  pickupLocation   String
+  returnLocation   String
+  pickupOdometerKm Int?
+  returnOdometerKm Int?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  customer         Customer            @relation(fields: [customerId], references: [id])
+  vehicle          Vehicle             @relation(fields: [vehicleId], references: [id])
+  pricingSnapshot  PricingSnapshot?
+  payments         ExternalPayment[]
+  inspections      Inspection[]
+  movements        FinancialMovement[]
+
+  @@index([vehicleId, pickupAt, returnAt])
+  @@index([customerId, pickupAt])
+}
+
+model PricingSnapshot {
+  id                  String      @id @default(cuid())
+  reservationId       String      @unique
+  currency            String      @default("EUR") @db.Char(3)
+  dailyPrice          Decimal     @db.Decimal(10, 2)
+  rentalDays          Int
+  durationDiscountPct Decimal     @default(0) @db.Decimal(5, 2)
+  includedKm          Int
+  extraKmBundleKm     Int?
+  extraKmBundlePrice  Decimal?    @db.Decimal(10, 2)
+  depositAmount       Decimal?    @db.Decimal(10, 2)
+  subtotal            Decimal     @db.Decimal(10, 2)
+  total               Decimal     @db.Decimal(10, 2)
+  createdAt           DateTime    @default(now())
+  reservation         Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+}
+
+model ExternalPayment {
+  id                String              @id @default(cuid())
+  reservationId     String
+  provider          String
+  externalReference String
+  status            PaymentStatus       @default(PENDING)
+  amount            Decimal             @db.Decimal(10, 2)
+  currency          String              @default("EUR") @db.Char(3)
+  paidAt            DateTime?
+  metadata          Json?
+  createdAt         DateTime            @default(now())
+  reservation       Reservation         @relation(fields: [reservationId], references: [id])
+  movements         FinancialMovement[]
+
+  @@unique([provider, externalReference])
+  @@index([reservationId, status])
+}
+
+model MaintenanceRecord {
+  id          String            @id @default(cuid())
+  vehicleId   String
+  createdById String?
+  status      MaintenanceStatus @default(SCHEDULED)
+  type        MaintenanceType   @default(PREVENTIVE)
+  title       String
+  description String?
+  dueAt       DateTime?
+  completedAt DateTime?
+  odometerKm  Int?
+  cost        Decimal?          @db.Decimal(10, 2)
+  vendor      String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  vehicle     Vehicle           @relation(fields: [vehicleId], references: [id])
+  createdBy   User?             @relation("MaintenanceCreator", fields: [createdById], references: [id])
+
+  @@index([vehicleId, status, dueAt])
+}
+
+model Inspection {
+  id            String            @id @default(cuid())
+  vehicleId     String
+  reservationId String?
+  inspectorId   String?
+  type          InspectionType
+  inspectedAt   DateTime          @default(now())
+  odometerKm    Int
+  fuelLevelPct  Int?
+  notes         String?
+  metadata      Json?
+  vehicle       Vehicle           @relation(fields: [vehicleId], references: [id])
+  reservation   Reservation?      @relation(fields: [reservationId], references: [id])
+  inspector     User?             @relation("Inspector", fields: [inspectorId], references: [id])
+  photos        InspectionPhoto[]
+
+  @@index([vehicleId, inspectedAt])
+  @@index([reservationId])
+  @@unique([reservationId, type])
+}
+
+model InspectionPhoto {
+  id           String     @id @default(cuid())
+  inspectionId String
+  storageKey   String     @unique
+  fileName     String
+  contentType  String
+  sizeBytes    Int
+  caption      String?
+  metadata     Json?
+  createdAt    DateTime   @default(now())
+  inspection   Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+
+  @@index([inspectionId])
+}
+
+model FinancialMovement {
+  id                String           @id @default(cuid())
+  reservationId     String?
+  externalPaymentId String?
+  type              MovementType
+  amount            Decimal          @db.Decimal(10, 2)
+  currency          String           @default("EUR") @db.Char(3)
+  occurredAt        DateTime         @default(now())
+  description       String
+  createdAt         DateTime         @default(now())
+  reservation       Reservation?     @relation(fields: [reservationId], references: [id])
+  externalPayment   ExternalPayment? @relation(fields: [externalPaymentId], references: [id])
+
+  @@index([occurredAt, type])
+  @@index([reservationId])
+}
