@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: gesticar
+          POSTGRES_USER: gesticar
+          POSTGRES_PASSWORD: gesticar
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gesticar -d gesticar"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://gesticar:gesticar@localhost:5432/gesticar?schema=public
+      AUTH_SECRET: ci-only-not-a-production-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run db:generate
+      - run: npm run db:migrate
+      - run: npm run test
+      - run: npm run lint
+      - run: npm run build

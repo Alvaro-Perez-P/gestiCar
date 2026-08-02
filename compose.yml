@@ -1,0 +1,21 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: gesticar-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gesticar
+      POSTGRES_USER: gesticar
+      POSTGRES_PASSWORD: gesticar
+    ports:
+      - "5433:5432"
+    volumes:
+      - gesticar_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gesticar -d gesticar"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  gesticar_postgres_data:
