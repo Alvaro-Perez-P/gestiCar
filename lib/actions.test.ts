@@ -8,6 +8,11 @@ const createReservationMutation = vi.hoisted(() => vi.fn());
 const createMaintenanceMutation = vi.hoisted(() => vi.fn());
 const updateMaintenanceMutation = vi.hoisted(() => vi.fn());
 const findVehicle = vi.hoisted(() => vi.fn());
+const inspectionCreate = vi.hoisted(() => vi.fn());
+const reservationUpdateMany = vi.hoisted(() => vi.fn());
+const transactionalReservationFind = vi.hoisted(() => vi.fn());
+const transactionalVehicleUpdate = vi.hoisted(() => vi.fn());
+const transaction = vi.hoisted(() => vi.fn());
 
 vi.mock("./auth", () => ({ requireRole }));
 vi.mock("./prisma", () => ({ prisma: {
@@ -15,17 +20,19 @@ vi.mock("./prisma", () => ({ prisma: {
   customer: { create: createCustomerMutation, findUnique: vi.fn() },
   reservation: { create: createReservationMutation, findFirst: vi.fn() },
   maintenanceRecord: { create: createMaintenanceMutation, update: updateMaintenanceMutation },
+  inspection: { create: inspectionCreate }, $transaction: transaction,
 } }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 
-import { createCustomer, createReservation, saveMaintenanceRecord, saveVehicle } from "./actions";
+import { createCustomer, createReservation, recordInspection, saveMaintenanceRecord, saveVehicle } from "./actions";
 
 const actions = [
   ["saveVehicle", saveVehicle, [createVehicleMutation, updateVehicleMutation]],
   ["createCustomer", createCustomer, [createCustomerMutation]],
   ["createReservation", createReservation, [createReservationMutation]],
   ["saveMaintenanceRecord", saveMaintenanceRecord, [createMaintenanceMutation, updateMaintenanceMutation]],
+  ["recordInspection", recordInspection, [transaction]],
 ] as const;
 
 describe("protected server actions", () => {
@@ -40,6 +47,16 @@ describe("protected server actions", () => {
       for (const mutate of mutations) expect(mutate).not.toHaveBeenCalled();
     }
   });
+});
+
+describe("recordInspection", () => {
+  function inspectionForm() { const formData = new FormData(); for (const [key, value] of Object.entries({ reservationId: "reservation-1", vehicleId: "vehicle-1", type: "CHECK_OUT", odometerKm: "1250", fuelLevelPct: "75", exterior: "on", interior: "on", tyres: "on", documents: "on", fuel: "on" })) formData.set(key, value); return formData; }
+  beforeEach(() => { vi.clearAllMocks(); requireRole.mockResolvedValue({ id: "inspector-1" }); transaction.mockImplementation((callback) => callback({ reservation: { findUnique: transactionalReservationFind, updateMany: reservationUpdateMany }, vehicle: { update: transactionalVehicleUpdate }, inspection: { create: inspectionCreate } })); transactionalReservationFind.mockResolvedValue({ id: "reservation-1", vehicleId: "vehicle-1", status: "CONFIRMED", vehicle: { odometerKm: 1200 } }); reservationUpdateMany.mockResolvedValue({ count: 1 }); });
+  it("records a checkout and advances reservation and vehicle together", async () => { await recordInspection({}, inspectionForm()); expect(requireRole).toHaveBeenCalledWith("ADMIN", "RENTAL_AGENT", "INSPECTOR"); expect(inspectionCreate).toHaveBeenCalledWith({ data: expect.objectContaining({ reservationId: "reservation-1", vehicleId: "vehicle-1", inspectorId: "inspector-1", type: "CHECK_OUT", odometerKm: 1250, fuelLevelPct: 75, metadata: { version: 1, checklist: { exterior: true, interior: true, tyres: true, documents: true, fuel: true }, damages: [] } }) }); expect(reservationUpdateMany).toHaveBeenCalledWith({ where: { id: "reservation-1", vehicleId: "vehicle-1", status: "CONFIRMED" }, data: { status: "ACTIVE", pickupOdometerKm: 1250 } }); expect(transactionalVehicleUpdate).toHaveBeenCalledWith({ where: { id: "vehicle-1" }, data: { status: "RENTED", odometerKm: 1250 } }); });
+  it("records a checkin and completes the reservation", async () => { const formData = inspectionForm(); formData.set("type", "CHECK_IN"); transactionalReservationFind.mockResolvedValue({ id: "reservation-1", vehicleId: "vehicle-1", status: "ACTIVE", vehicle: { odometerKm: 1200 } }); await recordInspection({}, formData); expect(reservationUpdateMany).toHaveBeenCalledWith({ where: { id: "reservation-1", vehicleId: "vehicle-1", status: "ACTIVE" }, data: { status: "COMPLETED", returnOdometerKm: 1250 } }); expect(transactionalVehicleUpdate).toHaveBeenCalledWith({ where: { id: "vehicle-1" }, data: { status: "AVAILABLE", odometerKm: 1250 } }); });
+  it("rejects mismatches, invalid lifecycle, odometer, fuel, and payload before writing", async () => { transactionalReservationFind.mockResolvedValue({ id: "reservation-1", vehicleId: "other-vehicle", status: "CONFIRMED", vehicle: { odometerKm: 1200 } }); await expect(recordInspection({}, inspectionForm())).resolves.toEqual({ error: "Reservation and vehicle do not match." }); transactionalReservationFind.mockResolvedValue({ id: "reservation-1", vehicleId: "vehicle-1", status: "ACTIVE", vehicle: { odometerKm: 1200 } }); reservationUpdateMany.mockResolvedValue({ count: 0 }); await expect(recordInspection({}, inspectionForm())).resolves.toEqual({ error: "This reservation cannot be recorded as check_out." }); const lowOdometer = inspectionForm(); lowOdometer.set("odometerKm", "1199"); transactionalReservationFind.mockResolvedValue({ id: "reservation-1", vehicleId: "vehicle-1", status: "CONFIRMED", vehicle: { odometerKm: 1200 } }); reservationUpdateMany.mockResolvedValue({ count: 1 }); await expect(recordInspection({}, lowOdometer)).resolves.toEqual({ error: "odometerKm cannot be lower than the vehicle odometer." }); const invalidFuel = inspectionForm(); invalidFuel.set("fuelLevelPct", "101"); await expect(recordInspection({}, invalidFuel)).resolves.toEqual({ error: "fuelLevelPct must be a whole number between 0 and 100." }); const incompleteDamage = inspectionForm(); incompleteDamage.set("damageArea", "Door"); await expect(recordInspection({}, incompleteDamage)).resolves.toEqual({ error: "All damage fields are required when recording damage." }); expect(inspectionCreate).not.toHaveBeenCalled(); });
+  it("does not update the vehicle when inspection creation fails", async () => { inspectionCreate.mockRejectedValue(new Error("storage failure")); await expect(recordInspection({}, inspectionForm())).resolves.toEqual({ error: "storage failure" }); expect(transaction).toHaveBeenCalledTimes(1); expect(transactionalVehicleUpdate).not.toHaveBeenCalled(); });
+  it("rejects a lifecycle race without creating an inspection", async () => { reservationUpdateMany.mockResolvedValue({ count: 0 }); await expect(recordInspection({}, inspectionForm())).resolves.toEqual({ error: "This reservation cannot be recorded as check_out." }); expect(inspectionCreate).not.toHaveBeenCalled(); expect(transactionalVehicleUpdate).not.toHaveBeenCalled(); });
 });
 
 describe("saveMaintenanceRecord", () => {

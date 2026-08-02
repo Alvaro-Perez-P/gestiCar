@@ -1,12 +1,13 @@
 "use server";
 
-import { MaintenanceStatus, MaintenanceType, Prisma, ReservationStatus, VehicleStatus } from "@prisma/client";
+import { InspectionType, MaintenanceStatus, MaintenanceType, Prisma, ReservationStatus, VehicleStatus } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { calculateReservationPricing } from "./reservation-pricing";
 import { prisma } from "./prisma";
 import { requireRole } from "./auth";
 import { parseServiceDateTime } from "./service-datetime";
+import { parseInspectionForm } from "./inspection-payload";
 
 export type FormState = { error?: string };
 
@@ -163,4 +164,40 @@ export async function createReservation(_: FormState, formData: FormData): Promi
   revalidatePath("/");
   revalidatePath("/reservations");
   redirect("/reservations");
+}
+
+export async function listReservationsForInspection(type: "CHECK_OUT" | "CHECK_IN") {
+  await requireRole("ADMIN", "RENTAL_AGENT", "INSPECTOR");
+  const status = type === "CHECK_OUT" ? ReservationStatus.CONFIRMED : ReservationStatus.ACTIVE;
+  return prisma.reservation.findMany({ where: { status }, include: { customer: true, vehicle: true }, orderBy: { pickupAt: "asc" } });
+}
+
+export async function recordInspection(_: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireRole("ADMIN", "RENTAL_AGENT", "INSPECTOR");
+  try {
+    const reservationId = requiredText(formData, "reservationId");
+    const vehicleId = requiredText(formData, "vehicleId");
+    const type = requiredText(formData, "type") as InspectionType;
+    if (type !== InspectionType.CHECK_OUT && type !== InspectionType.CHECK_IN) throw new Error("type must be CHECK_OUT or CHECK_IN.");
+    const odometerKm = numberValue(formData, "odometerKm") as number;
+    if (!Number.isInteger(odometerKm)) throw new Error("odometerKm must be a whole number.");
+    const fuelLevelPct = numberValue(formData, "fuelLevelPct") as number;
+    if (!Number.isInteger(fuelLevelPct) || fuelLevelPct > 100) throw new Error("fuelLevelPct must be a whole number between 0 and 100.");
+    const metadata = parseInspectionForm(formData);
+    await prisma.$transaction(async (tx) => {
+      const reservation = await tx.reservation.findUnique({ where: { id: reservationId }, include: { vehicle: { select: { odometerKm: true } } } });
+      if (!reservation || reservation.vehicleId !== vehicleId) throw new Error("Reservation and vehicle do not match.");
+      const expectedStatus = type === InspectionType.CHECK_OUT ? ReservationStatus.CONFIRMED : ReservationStatus.ACTIVE;
+      if (odometerKm < reservation.vehicle.odometerKm) throw new Error("odometerKm cannot be lower than the vehicle odometer.");
+      // The conditional update is the lifecycle compare-and-swap; a competing request rolls back.
+      const transition = await tx.reservation.updateMany({ where: { id: reservationId, vehicleId, status: expectedStatus }, data: type === InspectionType.CHECK_OUT ? { status: ReservationStatus.ACTIVE, pickupOdometerKm: odometerKm } : { status: ReservationStatus.COMPLETED, returnOdometerKm: odometerKm } });
+      if (transition.count !== 1) throw new Error(`This reservation cannot be recorded as ${type.toLowerCase()}.`);
+      await tx.inspection.create({ data: { vehicleId, reservationId, inspectorId: user.id, type, odometerKm, fuelLevelPct, notes: optionalText(formData, "notes"), metadata } });
+      await tx.vehicle.update({ where: { id: vehicleId }, data: { status: type === InspectionType.CHECK_OUT ? VehicleStatus.RENTED : VehicleStatus.AVAILABLE, odometerKm } });
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return { error: "An inspection of this type has already been recorded for this reservation." };
+    return formError(error);
+  }
+  revalidatePath("/"); revalidatePath("/reservations"); revalidatePath("/vehicles"); redirect("/reservations");
 }
